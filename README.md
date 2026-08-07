@@ -1,7 +1,12 @@
-# agent-sandbox
+# diogenes
 
 A containerised environment for running Claude Code against repos you have
 cloned but do not fully trust, on rootless Docker.
+
+Named for the philosopher who lived in a ceramic jar, owned almost nothing, and
+wanted nothing from outside it. That is roughly the security posture: the
+container has no bind mounts, no host credentials, and no route to the host
+filesystem — it needs nothing out there, so nothing out there is exposed to it.
 
 This repo is **the harness, not a project**. You open *this* folder in VS Code
 and reopen it in a container; the repos you actually want to work on get cloned
@@ -17,7 +22,7 @@ inside, under `/workspace`.
 ## Setup (once per machine)
 
 ```bash
-git clone <this-repo> agent-sandbox && cd agent-sandbox
+git clone https://github.com/goplemms/diogenes && cd diogenes
 bash install-rootless-docker.sh     # needs your sudo password
 ```
 
@@ -55,6 +60,10 @@ inside the container:
 |---|---|---|
 | `agent-sandbox-workspace` | `/workspace` — the repos you clone | You lose uncommitted work. Logins survive. |
 | `agent-sandbox-home` | `/root` — Claude Code and `gh` credentials, shell history | You log in again. Repos survive. |
+
+The `agent-sandbox-` prefix predates the repo name and is kept deliberately.
+Renaming a volume does not move it — Docker would create a new empty one and
+quietly orphan every repo in the old one. Not worth it for cosmetics.
 
 `/root` is one volume rather than one per tool because the state is not all in
 tidy directories: Claude Code keeps credentials in `~/.claude/` but onboarding
