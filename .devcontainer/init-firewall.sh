@@ -19,6 +19,9 @@ lockdown() {
   iptables -P INPUT   DROP 2>/dev/null || true
   iptables -P FORWARD DROP 2>/dev/null || true
   iptables -P OUTPUT  DROP 2>/dev/null || true
+  ip6tables -P INPUT   DROP 2>/dev/null || true
+  ip6tables -P FORWARD DROP 2>/dev/null || true
+  ip6tables -P OUTPUT  DROP 2>/dev/null || true
 }
 trap 'rc=$?; [ "$rc" -eq 0 ] || { echo "init-firewall: ERROR (exit $rc) — locking down egress" >&2; lockdown; }' EXIT
 
@@ -69,12 +72,32 @@ ipset create allowed-domains hash:net
 
 # GitHub publishes its CIDR ranges; a bare A record for github.com misses the
 # git/raw/codeload endpoints that clones actually hit.
+#
+# .api and .git only, and 185.199.108.0/22 skipped within those.
+#
+# That /22 is GitHub's Fastly-fronted asset range. Importing it makes every
+# *.github.io site on the internet fetchable from the sandbox — a general
+# purpose channel for pulling payloads or instructions in, far wider than
+# "GitHub is allowed" sounds. Note it appears under BOTH .web and .git, so
+# excluding the .web key alone does nothing; it has to be filtered by value.
+#
+# raw.githubusercontent.com and objects.githubusercontent.com live in the same
+# /22 but keep working, because the A-record loop below adds their specific
+# addresses. The tradeoff: if those addresses rotate mid-session the allowlist
+# goes stale until this script re-runs — true of every name here, just more
+# likely on a CDN.
+#
+# Be clear-eyed about the size of the win. raw.githubusercontent.com still
+# serves any file in any public repo, so arbitrary-content ingest is not closed,
+# only narrowed. Drop that domain too if you want it actually shut.
+GH_EXCLUDE_CIDR='185.199.108.0/22'
 if gh_meta=$(curl -fsSL --max-time 10 https://api.github.com/meta 2>/dev/null); then
   while read -r cidr; do
     [[ "$cidr" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]] || continue
+    [ "$cidr" = "$GH_EXCLUDE_CIDR" ] && continue
     ipset add allowed-domains "$cidr" 2>/dev/null || true
-  done < <(echo "$gh_meta" | jq -r '(.web // []) + (.api // []) + (.git // [])' | jq -r '.[]')
-  echo "init-firewall: added GitHub CIDR ranges"
+  done < <(echo "$gh_meta" | jq -r '(.api // []) + (.git // [])' | jq -r '.[]')
+  echo "init-firewall: added GitHub CIDR ranges (api + git, minus Pages)"
 else
   echo "init-firewall: WARNING could not fetch api.github.com/meta; using A records only" >&2
 fi
@@ -113,11 +136,45 @@ fi
 
 iptables -A INPUT  -m state --state ESTABLISHED,RELATED -j ACCEPT
 iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
-iptables -A OUTPUT -m set --match-set allowed-domains dst -j ACCEPT
+# HTTP(S) only, rather than every port and protocol to those addresses. The
+# allowlist is a set of IPs, and an IP that serves a package registry may also
+# be running services you never intended to expose the sandbox to.
+#
+# Note this means SSH git remotes (port 22) will not work. That is consistent
+# with the design — the container has no host SSH keys to authenticate with —
+# but if you generate a key inside and want `git@github.com:` remotes, add 22
+# to the port list below.
+iptables -A OUTPUT -p tcp -m multiport --dports 80,443 \
+  -m set --match-set allowed-domains dst -j ACCEPT
 
 iptables -P INPUT   DROP
 iptables -P FORWARD DROP
 iptables -P OUTPUT  DROP
+
+# IPv6 gets a blanket deny, not a parallel allowlist: the ipset above is
+# hash:net in the inet family, so it holds no v6 addresses and could not
+# authorise v6 traffic even if we wanted it to.
+#
+# This is not hypothetical tidiness. Everything above configures *iptables*
+# only. A container with a v6 address and no ip6tables rules routes around the
+# entire allowlist, and nothing anywhere reports an error — the v4 rules still
+# look perfectly correct. Docker does not enable IPv6 by default today, which
+# is the only reason this was not already a hole.
+if ip6tables -L -n >/dev/null 2>&1; then
+  ip6tables -P INPUT   ACCEPT   # reset before flushing, same reason as IPv4
+  ip6tables -P FORWARD ACCEPT
+  ip6tables -P OUTPUT  ACCEPT
+  ip6tables -F
+  ip6tables -X
+  ip6tables -A INPUT  -i lo -j ACCEPT
+  ip6tables -A OUTPUT -o lo -j ACCEPT
+  ip6tables -P INPUT   DROP
+  ip6tables -P FORWARD DROP
+  ip6tables -P OUTPUT  DROP
+  echo "init-firewall: IPv6 default-deny applied"
+else
+  echo "init-firewall: NOTE ip6tables unavailable; no IPv6 stack to restrict" >&2
+fi
 
 echo "init-firewall: verifying"
 if curl -fsS --max-time 5 https://example.com >/dev/null 2>&1; then

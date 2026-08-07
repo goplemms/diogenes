@@ -73,6 +73,21 @@ echo "==> [3/5] Disabling the rootful daemon"
 # takeover. The dockerd binary is still needed — only the system service is off.
 sudo systemctl disable --now docker.service docker.socket || true
 
+# Verify rather than trust. The `|| true` above is there because the units may
+# legitimately not exist on a re-run — but if they exist and are still running
+# after that command, every guarantee this script sets up is void, and silently
+# so. A live rootful socket is a one-command host takeover, which is precisely
+# the thing being removed here. Refuse to continue in that state.
+for unit in docker.service docker.socket; do
+  if systemctl is-active --quiet "$unit"; then
+    echo "install-rootless-docker: FATAL — $unit is still active after disable." >&2
+    echo "  Refusing to continue: a running rootful daemon defeats the entire" >&2
+    echo "  point of this setup. Investigate before re-running." >&2
+    exit 1
+  fi
+done
+echo "    rootful daemon confirmed inactive"
+
 echo "==> [4/5] Keeping containers alive after logout"
 sudo loginctl enable-linger "$USER"
 

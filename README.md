@@ -78,7 +78,7 @@ attacker with kernel exploits.
 | Fail-closed firewall | Any error while building the allowlist locks egress down completely rather than leaving the container unrestricted. |
 | No bind mounts at all | There is no path from the container to the host filesystem. Not `$HOME`, not `~/.ssh`, not `~/.aws`. |
 | No `/var/run/docker.sock` | Closes the one-command escape (`docker run -v /:/host --privileged`). This single omission matters more than everything else here. |
-| Egress allowlist | Default-deny; only Anthropic, npm, PyPI and GitHub are reachable. Limits exfiltration if a repo carries a prompt injection. |
+| Egress allowlist | Default-deny on IPv4 *and* IPv6, TCP 80/443 only. Reachable: `api.anthropic.com`, `console.anthropic.com`, `claude.ai`, `sentry.io`, npm, PyPI, and GitHub's API and git ranges. Limits exfiltration if a repo carries a prompt injection. The exact list is `ALLOWED_DOMAINS` in `.devcontainer/init-firewall.sh` — that file is the authority, not this table. |
 | No host credentials | Nothing to steal but a scoped GitHub token you can revoke. Host credentials are not *withheld* so much as invisible: with no bind mounts, the container cannot read `~/.config/gh` or `~/.ssh` even if they exist. |
 | `--memory` / `--cpus` / `--pids-limit` | A runaway build or fork bomb cannot take the machine down. |
 | Install script refuses to run in a container | It sits at the repo root, so it is visible from inside the sandbox. Running it there would be docker-in-docker. It checks `/.dockerenv` and exits. |
@@ -99,6 +99,23 @@ Read this part. The guarantees have real edges.
 - **Anything inside the container can leave it** via the allowlisted domains,
   including your Claude Code token and GitHub token. Anthropic's own guidance is
   explicit that dev containers do not prevent exfiltration by a malicious repo.
+- **DNS is an open covert channel.** Name resolution has to survive the deny
+  rules or nothing works, so arbitrary lookups leave the container. Data encoded
+  into subdomain labels and read off an attacker-controlled authoritative
+  nameserver bypasses the allowlist entirely. Verified reachable here — an
+  arbitrary `TXT` query returns real answers. Closing this means running your
+  own resolver that only answers for allowlisted names, which is a bigger build
+  than this file.
+- **Allowlisting is by IP, not by name.** Domains are resolved once at startup
+  and their addresses added to an ipset. Anything else sharing those addresses —
+  common on CDNs, where one IP fronts thousands of sites — is reachable at the
+  network layer. TLS SNI usually makes that unhelpful to an attacker, but it is
+  a real edge, and it means the allowlist is broader than it reads.
+- **Nothing is version-pinned.** The base image is tracked by tag rather than
+  digest, and `gh`, `nodejs` and `@anthropic-ai/claude-code` all float. That is
+  a deliberate trade — you get security patches without maintenance — but builds
+  are not reproducible, and a compromised upstream would land silently. Pin them
+  if your threat model includes supply-chain attacks on those publishers.
 - **Never "Reopen in Container" on a cloned repo.** A repo's own
   `devcontainer.json` is untrusted code: it runs its `Dockerfile` and
   `postCreateCommand` at build time, and its `runArgs` can request
