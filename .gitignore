@@ -1,0 +1,8 @@
+# Claude Code's per-machine permission grants. Machine-specific, not shared setup.
+.claude/settings.local.json
+
+# Editor / OS noise
+.vscode/
+.idea/
+*.swp
+.DS_Store

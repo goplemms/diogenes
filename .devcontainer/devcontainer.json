@@ -1,0 +1,60 @@
+{
+  "name": "agent-sandbox",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+
+  // THE workspace is a named Docker volume, not a host path. There is no bind
+  // mount anywhere in this file, so the container has no route to the host
+  // filesystem at all — not to $HOME, not to ~/.ssh, and above all not to
+  // /var/run/docker.sock, which would make every other control here decorative.
+  // Clone the repos you want to work on *inside* the container, under /workspace.
+  "workspaceMount": "source=agent-sandbox-workspace,target=/workspace,type=volume",
+  "workspaceFolder": "/workspace",
+
+  // Under rootless Docker, container UID 0 maps to your unprivileged host user,
+  // so root in here grants nothing out there. It also keeps volume ownership
+  // trivial. updateRemoteUserUID must be off: the extension's remapping logic
+  // assumes a rootful daemon. See microsoft/vscode-remote-release#4646.
+  "remoteUser": "root",
+  "updateRemoteUserUID": false,
+
+  "mounts": [
+    // The whole home directory, so a `docker volume rm` of the workspace does not
+    // log you out of Claude Code or GitHub. This is one volume rather than one per
+    // tool because the state is not all in tidy directories: Claude Code keeps
+    // credentials in ~/.claude/ but onboarding and per-project state in the
+    // ~/.claude.json *file*, and you cannot mount a volume over a single file.
+    // Docker seeds a named volume from the image's contents at that path on first
+    // use, so /root/.bashrc and friends survive. The tradeoff: later image builds
+    // can no longer change anything under /root — put such changes elsewhere, or
+    // `docker volume rm agent-sandbox-home` to re-seed. Still no host credentials.
+    "source=agent-sandbox-home,target=/root,type=volume"
+  ],
+
+  "runArgs": [
+    // Required by init-firewall.sh. Namespaced by rootless mode, so these are
+    // capabilities over the container's own network namespace only.
+    "--cap-add=NET_ADMIN",
+    "--cap-add=NET_RAW",
+    "--security-opt=no-new-privileges",
+    // Blast-radius caps: a runaway build or fork bomb cannot take the host down.
+    "--pids-limit=4096",
+    "--memory=8g",
+    "--cpus=8"
+  ],
+
+  // postStart, not postCreate — iptables state does not survive a restart, so
+  // the rules must be reapplied every time the container comes up.
+  "postStartCommand": "/usr/local/bin/init-firewall.sh",
+
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "anthropic.claude-code",
+        "ms-python.python",
+        "ms-python.vscode-pylance"
+      ]
+    }
+  }
+}

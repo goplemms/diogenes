@@ -1,0 +1,142 @@
+# agent-sandbox
+
+A containerised environment for running Claude Code against repos you have
+cloned but do not fully trust, on rootless Docker.
+
+This repo is **the harness, not a project**. You open *this* folder in VS Code
+and reopen it in a container; the repos you actually want to work on get cloned
+inside, under `/workspace`.
+
+## Requirements
+
+- Ubuntu 24.04 — the rootless install is Ubuntu-specific and the script refuses
+  to run elsewhere rather than half-installing. See its header for why.
+- VS Code with the **Dev Containers** extension.
+- `sudo` for the one-time install. Nothing after that needs root on the host.
+
+## Setup (once per machine)
+
+```bash
+git clone <this-repo> agent-sandbox && cd agent-sandbox
+bash install-rootless-docker.sh     # needs your sudo password
+```
+
+Then open this folder in VS Code and run **Dev Containers: Reopen in Container**
+from the command palette. First build takes a few minutes; later rebuilds are
+seconds, because the expensive layers are cached below the parts you edit.
+
+> Yes — this contradicts "never Reopen in Container on a cloned repo" below, and
+> deliberately so. That rule is about *untrusted* repos defining their own
+> sandbox. This one is the sandbox, and it is yours. Every other repo gets cloned
+> *inside* it.
+
+Inside the container:
+
+```bash
+gh auth login          # scoped token, stored in a volume, never on the host
+claude                 # log in once; persists in a volume too
+```
+
+## Daily use
+
+```bash
+cd /workspace
+gh repo clone owner/name
+cd name
+claude
+```
+
+## Volumes
+
+Two, both on the host's Docker storage, neither reachable as a host path from
+inside the container:
+
+| Volume | Holds | Removing it means |
+|---|---|---|
+| `agent-sandbox-workspace` | `/workspace` — the repos you clone | You lose uncommitted work. Logins survive. |
+| `agent-sandbox-home` | `/root` — Claude Code and `gh` credentials, shell history | You log in again. Repos survive. |
+
+`/root` is one volume rather than one per tool because the state is not all in
+tidy directories: Claude Code keeps credentials in `~/.claude/` but onboarding
+state in the `~/.claude.json` *file*, and a volume cannot be mounted over a
+single file. The tradeoff is that later image builds can no longer change
+anything under `/root`; `docker volume rm agent-sandbox-home` re-seeds it from
+the image.
+
+```bash
+docker volume ls | grep agent-sandbox
+```
+
+## What this actually protects against
+
+The threat model is an **errant or prompt-injected agent**, not a determined
+attacker with kernel exploits.
+
+| Control | Effect |
+|---|---|
+| Rootless daemon | A container escape yields your unprivileged user, not root. `/etc`, `/boot`, `/usr`, package state and other users stay intact. |
+| Fail-closed firewall | Any error while building the allowlist locks egress down completely rather than leaving the container unrestricted. |
+| No bind mounts at all | There is no path from the container to the host filesystem. Not `$HOME`, not `~/.ssh`, not `~/.aws`. |
+| No `/var/run/docker.sock` | Closes the one-command escape (`docker run -v /:/host --privileged`). This single omission matters more than everything else here. |
+| Egress allowlist | Default-deny; only Anthropic, npm, PyPI and GitHub are reachable. Limits exfiltration if a repo carries a prompt injection. |
+| No host credentials | Nothing to steal but a scoped GitHub token you can revoke. Host credentials are not *withheld* so much as invisible: with no bind mounts, the container cannot read `~/.config/gh` or `~/.ssh` even if they exist. |
+| `--memory` / `--cpus` / `--pids-limit` | A runaway build or fork bomb cannot take the machine down. |
+| Install script refuses to run in a container | It sits at the repo root, so it is visible from inside the sandbox. Running it there would be docker-in-docker. It checks `/.dockerenv` and exits. |
+
+## What it does not protect against
+
+Read this part. The guarantees have real edges.
+
+- **A container shares the host kernel.** This is a strong boundary against
+  mistakes and a moderate one against attacks. If you need a genuine security
+  boundary, that is a VM, not a container.
+- **The agent runs as root with `NET_ADMIN`, so it can rewrite its own firewall
+  rules.** The egress allowlist is a solid guardrail against accidental
+  exfiltration and casual injection, but it is not a wall against an agent
+  actively trying to get around it. Enforcing egress *outside* the container —
+  an allowlisting proxy on an `internal: true` Docker network — is the fix if
+  you ever want that to be airtight.
+- **Anything inside the container can leave it** via the allowlisted domains,
+  including your Claude Code token and GitHub token. Anthropic's own guidance is
+  explicit that dev containers do not prevent exfiltration by a malicious repo.
+- **Never "Reopen in Container" on a cloned repo.** A repo's own
+  `devcontainer.json` is untrusted code: it runs its `Dockerfile` and
+  `postCreateCommand` at build time, and its `runArgs` can request
+  `--privileged` or mount the Docker socket, silently overriding every control
+  in this file. Clone repos *into* this sandbox; never let their container
+  config drive the harness.
+
+## Adjusting the allowlist
+
+Edit `ALLOWED_DOMAINS` in `.devcontainer/init-firewall.sh`, then run **Dev
+Containers: Rebuild Container**. A rebuild, not a restart: the `Dockerfile`
+`COPY`s the script into the image, so a restart re-runs the copy that is already
+baked in and your edit has no effect. (The *rules* are rebuilt from scratch on
+every start — it is the *script* that needs a new image.)
+
+To confirm the state:
+
+```bash
+iptables -L OUTPUT -n --line-numbers
+ipset list allowed-domains | head -20
+```
+
+Blocked traffic usually surfaces as a hang or a TLS timeout rather than a clean
+error, so check here first when something inexplicably will not download.
+
+## Adapting per project
+
+The base image is deliberately thin (Python 3.12 + Node 22). For a heavier
+stack, add
+[Dev Container Features](https://containers.dev/features) to
+`devcontainer.json` rather than editing the Dockerfile:
+
+```jsonc
+"features": {
+  "ghcr.io/devcontainers/features/go:1": { "version": "1.23" },
+  "ghcr.io/devcontainers/features/rust:1": {}
+}
+```
+
+Do **not** add the `docker-in-docker` feature. It reintroduces exactly the
+escape vector this setup exists to close.
