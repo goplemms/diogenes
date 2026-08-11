@@ -204,6 +204,25 @@ else
   echo "init-firewall: WARNING no IPv4 address on eth0; skipping subnet rules" >&2
 fi
 
+# One port on the host gateway, for the metadata broker (gcp-metadata-broker.py
+# at the repo root). That is how this container gets Google credentials without
+# ever holding one: it asks the host for a short-lived token, the way a GCE VM
+# asks 169.254.169.254.
+#
+# Deliberately one port rather than the whole host. The subnet rule above
+# already covers the gateway when it sits inside eth0's subnet — which it
+# usually does — but under rootless Docker it may not, and this is the narrower
+# grant either way. Comment both out if you are not running the broker; nothing
+# else needs the host to be reachable.
+METADATA_BROKER_PORT="${METADATA_BROKER_PORT:-8080}"
+gateway=$(ip route 2>/dev/null | awk '/^default/ {print $3; exit}' || true)
+if [ -n "$gateway" ]; then
+  iptables -A OUTPUT -p tcp -d "$gateway" --dport "$METADATA_BROKER_PORT" -j ACCEPT
+  echo "init-firewall: metadata broker allowed at $gateway:$METADATA_BROKER_PORT"
+else
+  echo "init-firewall: NOTE no default gateway; metadata broker unreachable" >&2
+fi
+
 iptables -A INPUT  -m state --state ESTABLISHED,RELATED -j ACCEPT
 iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
 # HTTP(S) only, rather than every port and protocol to those addresses. The

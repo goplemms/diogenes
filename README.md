@@ -161,8 +161,8 @@ error, so check here first when something inexplicably will not download.
 
 `gcloud` (and `gsutil`, which ships with it) are in the image — about 480 MiB
 installed, easily the largest thing in it. Five Google API hosts are on the
-egress allowlist, so the CLI can reach them; **no credential is provisioned**,
-so it will authenticate as nobody until you supply one.
+egress allowlist so the CLI can reach them, and credentials come from a broker
+running on the host rather than from anything stored in here — see below.
 
 **The egress grant is much wider than its five names.** `*.googleapis.com`
 cannot be expressed — the allowlist resolves names to addresses at startup and
@@ -184,16 +184,52 @@ exchange or impersonate *inside* the container, which the credential approach
 below avoids. `accounts.google.com` is absent too — it is only needed for an
 interactive `gcloud auth login`.
 
-**Credentials** are the remaining half. A service-account key in
-`agent-sandbox-home` is the easy answer and the worst one: it is long-lived, and
-it sits in the same container as whatever untrusted repo you cloned. Prefer a
-short-lived token minted outside and passed in as `CLOUDSDK_AUTH_ACCESS_TOKEN` —
-it expires on its own and leaves nothing at rest. Note that variable is read by
-the `gcloud` CLI only; Python client libraries do not look at it.
+**Credentials** are the other half, and they are handled by not putting one in
+here at all.
 
-The stronger version of both is to hold the credential in a proxy *outside* the
-container and let nothing in here have one at all — the same `internal: true`
-proxy already described above as the fix for egress enforcement generally.
+`gcp-metadata-broker.py`, at the repo root, runs **on the host** and speaks the
+same protocol as the metadata server a GCE VM exposes on 169.254.169.254. Every
+Google client — `gcloud`, Python, Go, Java — knows how to get credentials that
+way, and all of them honour `GCE_METADATA_HOST` to be pointed elsewhere.
+`devcontainer.json` points them here. The container then authenticates like a
+VM, while the key or login stays outside it.
+
+```bash
+# on the host, from this repo
+BROKER_SA=reader@my-project.iam.gserviceaccount.com \
+BROKER_PROJECT=my-project \
+./gcp-metadata-broker.py
+```
+
+Then, inside:
+
+```bash
+gcloud auth list          # the broker's identity, with no login step
+```
+
+Why this rather than a key file in `agent-sandbox-home`:
+
+- **Nothing durable is inside.** Only access tokens cross, and they expire on
+  their own. A key in the home volume is long-lived and sits in the same
+  container as whatever untrusted repo you cloned.
+- **No hourly re-auth.** Clients fetch a token when they need one, so a long
+  session refreshes transparently instead of dying at the hour mark. This is the
+  reason to prefer it over passing `CLOUDSDK_AUTH_ACCESS_TOKEN` by hand.
+- **Client libraries work too**, not just the CLI. `CLOUDSDK_AUTH_ACCESS_TOKEN`
+  is read by `gcloud` alone; metadata credentials are what `google-auth` and its
+  equivalents look for natively.
+- **Revocation is Ctrl-C.** Stop the process and access ends with the last
+  token, leaving no key behind to find and delete.
+
+The honest limits. Anything that can reach the broker's port can get a token, so
+the identity it impersonates is the real boundary — keep it read-only. It
+listens on `0.0.0.0` by default and says so loudly at startup; set `BROKER_BIND`
+to the container gateway, or firewall the port, on any machine you do not
+control the network of. `init-firewall.sh` allows exactly one port to the host
+gateway for this and nothing else, so the container cannot otherwise reach the
+host. And with `BROKER_SA` unset it hands out *your own* credentials, which is
+almost always more access than the container should have — it warns about that
+too.
 
 ## Adapting per project
 

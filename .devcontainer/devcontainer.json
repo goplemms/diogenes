@@ -38,11 +38,31 @@
     "--cap-add=NET_ADMIN",
     "--cap-add=NET_RAW",
     "--security-opt=no-new-privileges",
+    // Lets the container resolve the host, so the metadata broker on the other
+    // side (gcp-metadata-broker.py) is reachable. Docker fills in the gateway
+    // address; this is a DNS convenience, not a mount, and grants no access on
+    // its own — init-firewall.sh still has to allow the port.
+    "--add-host=host.docker.internal:host-gateway",
     // Blast-radius caps: a runaway build or fork bomb cannot take the host down.
     "--pids-limit=4096",
     "--memory=8g",
     "--cpus=8"
   ],
+
+  // Point every Google client at the metadata broker on the host instead of the
+  // 169.254.169.254 a real GCE VM would use. gcloud and the client libraries all
+  // honour these, so the container authenticates like a VM while the credential
+  // itself stays outside. Harmless when the broker is not running — calls fail
+  // to connect rather than falling back to anything.
+  //
+  // Both names are set on purpose: libraries ping GCE_METADATA_IP to decide
+  // whether they are on GCE at all, then read GCE_METADATA_HOST for the actual
+  // requests. Setting only one leaves detection pointed at the real link-local
+  // address, which times out and reports "not on GCE".
+  "containerEnv": {
+    "GCE_METADATA_HOST": "host.docker.internal:8080",
+    "GCE_METADATA_IP": "host.docker.internal:8080"
+  },
 
   // postStart, not postCreate — iptables state does not survive a restart, so
   // the rules must be reapplied every time the container comes up.
