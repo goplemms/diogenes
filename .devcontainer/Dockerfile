@@ -48,8 +48,16 @@ RUN npm install -g @anthropic-ai/claude-code
 # remote script root at build time with no chance to read it.
 #
 # gnupg is installed here rather than in the base layer purely to keep that
-# layer's cache valid; --dearmor needs it, and it handles both the armoured and
-# binary forms Google has served this key as.
+# layer's cache valid; --dearmor needs it, and the key is served armoured
+# (verified: RSA 2048, 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3, "Artifact
+# Registry Repository Signer", and it does sign the cloud-sdk InRelease).
+#
+# This is the one genuinely fat layer here: ~480 MiB installed on amd64, ~390 on
+# arm64, against a base image that is otherwise deliberately thin. The optional
+# components — app-engine, the emulators, anthos, kubectl — are separate
+# google-cloud-cli-* packages and only Suggests, so --no-install-recommends
+# keeps every one of them out. gsutil is not among them; it ships in the base
+# package alongside `gcloud storage`.
 #
 # Nothing here needs an ALLOWED_DOMAINS entry: init-firewall.sh runs as
 # postStartCommand, so image builds happen long before any egress rule exists.
