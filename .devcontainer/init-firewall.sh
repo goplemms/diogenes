@@ -48,6 +48,39 @@ ALLOWED_DOMAINS=(
   codeload.github.com
   objects.githubusercontent.com
   raw.githubusercontent.com
+  # EDGAR bulk archives (companyfacts.zip, submissions.zip — ~1.4 GB each), so an
+  # ingest pipeline can be exercised against the live source instead of an
+  # operator-uploaded copy. Public data, no credential involved.
+  #
+  # Two edges, both sharper here than for anything else on this list:
+  #
+  # This name is Akamai-fronted (www.sec.gov -> sec.gov.edgekey.net -> some
+  # akamaiedge.net edge; which one depends on where you resolve it from, so
+  # expect a different address here than the next person does). The README's
+  # "allowlisting is by IP, not by name"
+  # caveat is at its worst on Akamai, where a single edge address fronts a large
+  # share of the CDN'd internet — so this entry widens the network-layer
+  # reachable set considerably more than "the SEC is allowed" sounds. TLS SNI
+  # still makes that hard to *use*, but do not read this line as one host.
+  #
+  # And those edge addresses rotate on a short TTL, while the ipset is built once
+  # at container start. An in-flight transfer survives — the ESTABLISHED rule
+  # carries it even after the address it is talking to has left the set — but any
+  # *reconnect* is a fresh connection matched against the stale set, so a resumed
+  # or retried download of a multi-gigabyte archive is the likely casualty.
+  # Restart the container to re-resolve rather than hunting for a bug in the
+  # downloader.
+  #
+  # data.sec.gov is deliberately absent. It is the JSON submissions/companyfacts
+  # API, a separate Akamai property, and the bulk archives do not need it. Add it
+  # if you switch off the zips, and accept a second Akamai range for it.
+  #
+  # Unrelated to this firewall but the first thing it gets blamed for: the SEC
+  # rejects requests without a descriptive User-Agent, and a 403 from that looks
+  # nothing like the hang or TLS timeout a blocked host produces. If you are
+  # getting clean HTTP errors, the egress rules are working and the problem is
+  # your headers.
+  www.sec.gov
 )
 
 echo "init-firewall: resolving allowlist (before the deny rule goes up)"
