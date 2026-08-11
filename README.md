@@ -123,7 +123,8 @@ Read this part. The guarantees have real edges.
   is the worst offender on the current list: it resolves into Akamai, so that one
   entry admits an edge address fronting a large share of the CDN'd internet.
 - **Nothing is version-pinned.** The base image is tracked by tag rather than
-  digest, and `gh`, `nodejs` and `@anthropic-ai/claude-code` all float. That is
+  digest, and `gh`, `nodejs`, `google-cloud-cli` and `@anthropic-ai/claude-code`
+  all float. That is
   a deliberate trade — you get security patches without maintenance — but builds
   are not reproducible, and a compromised upstream would land silently. Pin them
   if your threat model includes supply-chain attacks on those publishers.
@@ -152,10 +153,36 @@ ipset list allowed-domains | head -20
 Blocked traffic usually surfaces as a hang or a TLS timeout rather than a clean
 error, so check here first when something inexplicably will not download.
 
+## Google Cloud CLI
+
+`gcloud` (and `gsutil`) are in the image, but **inert as shipped**: no Google
+host is on the egress allowlist and no credential is provisioned, so anything
+that talks to Google hangs until it times out rather than failing cleanly. The
+tooling is here so the decisions about *reaching* Google can be made separately
+from the decision to install a package.
+
+Making it actually work takes two, and they are worth taking one at a time:
+
+1. **Egress.** `*.googleapis.com` cannot be expressed here — the allowlist
+   resolves names to addresses at startup and has no wildcard, so each host is
+   listed individually. Be aware that `storage.googleapis.com` in particular is
+   a general-purpose read *and* write endpoint for any bucket on the internet,
+   which is a wide channel to open in a sandbox built to limit exfiltration.
+2. **Credentials.** A service-account key in `agent-sandbox-home` is the easy
+   answer and the worst one: it is long-lived, and it sits in the same container
+   as whatever untrusted repo you cloned. Prefer a short-lived token minted
+   outside and passed in as `CLOUDSDK_AUTH_ACCESS_TOKEN` — it expires on its own
+   and leaves nothing at rest. Note that variable is read by the `gcloud` CLI
+   only; Python client libraries do not look at it.
+
+The stronger version of both is to hold the credential in a proxy *outside* the
+container and let nothing in here have one at all — the same `internal: true`
+proxy already described above as the fix for egress enforcement generally.
+
 ## Adapting per project
 
-The base image is deliberately thin (Python 3.12 + Node 22). For a heavier
-stack, add
+The base image is deliberately thin (Python 3.12 + Node 22, plus the Google
+Cloud CLI — see below). For a heavier stack, add
 [Dev Container Features](https://containers.dev/features) to
 `devcontainer.json` rather than editing the Dockerfile:
 
