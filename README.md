@@ -155,7 +155,8 @@ error, so check here first when something inexplicably will not download.
 
 ## Google Cloud CLI
 
-`gcloud` (and `gsutil`) are in the image, but **inert as shipped**: no Google
+`gcloud` (and `gsutil`, which ships with it) are in the image — about 480 MiB
+installed, easily the largest thing in it. They are **inert as shipped**: no Google
 host is on the egress allowlist and no credential is provisioned, so anything
 that talks to Google hangs until it times out rather than failing cleanly. The
 tooling is here so the decisions about *reaching* Google can be made separately
