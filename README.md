@@ -87,7 +87,7 @@ attacker with kernel exploits.
 | Fail-closed firewall | Any error while building the allowlist locks egress down completely rather than leaving the container unrestricted. |
 | No bind mounts at all | There is no path from the container to the host filesystem. Not `$HOME`, not `~/.ssh`, not `~/.aws`. |
 | No `/var/run/docker.sock` | Closes the one-command escape (`docker run -v /:/host --privileged`). This single omission matters more than everything else here. |
-| Egress allowlist | Default-deny on IPv4 *and* IPv6, TCP 80/443 only. Reachable: `api.anthropic.com`, `console.anthropic.com`, `claude.ai`, `sentry.io`, npm, PyPI, GitHub's API and git ranges, and `www.sec.gov` for EDGAR's bulk archives. Limits exfiltration if a repo carries a prompt injection. The exact list is `ALLOWED_DOMAINS` in `.devcontainer/init-firewall.sh` — that file is the authority, not this table. |
+| Egress allowlist | Default-deny on IPv4 *and* IPv6, TCP 80/443 only. Reachable: `api.anthropic.com`, `console.anthropic.com`, `claude.ai`, `sentry.io`, npm, PyPI, GitHub's API and git ranges, `www.sec.gov` for EDGAR's bulk archives, and five Google Cloud API hosts (see below — that grant is wider than it reads). Limits exfiltration if a repo carries a prompt injection. The exact list is `ALLOWED_DOMAINS` in `.devcontainer/init-firewall.sh` — that file is the authority, not this table. |
 | No host credentials | Nothing to steal but a scoped GitHub token you can revoke. Host credentials are not *withheld* so much as invisible: with no bind mounts, the container cannot read `~/.config/gh` or `~/.ssh` even if they exist. |
 | `--memory` / `--cpus` / `--pids-limit` | A runaway build or fork bomb cannot take the machine down. |
 | Install script refuses to run in a container | It sits at the repo root, so it is visible from inside the sandbox. Running it there would be docker-in-docker. It checks `/.dockerenv` and exits. |
@@ -119,9 +119,13 @@ Read this part. The guarantees have real edges.
   and their addresses added to an ipset. Anything else sharing those addresses —
   common on CDNs, where one IP fronts thousands of sites — is reachable at the
   network layer. TLS SNI usually makes that unhelpful to an attacker, but it is
-  a real edge, and it means the allowlist is broader than it reads. `www.sec.gov`
-  is the worst offender on the current list: it resolves into Akamai, so that one
-  entry admits an edge address fronting a large share of the CDN'd internet.
+  a real edge, and it means the allowlist is broader than it reads. Two entries
+  make this concrete rather than theoretical. `www.sec.gov` resolves into Akamai,
+  so that one line admits an edge address fronting a large share of the CDN'd
+  internet. The Google API hosts share one anycast pool, so listing five of them
+  admits addresses that also answer for Google APIs nobody asked for — measured
+  here, the same address serves `run`, `artifactregistry`, `compute` and
+  `bigquery`.
 - **Nothing is version-pinned.** The base image is tracked by tag rather than
   digest, and `gh`, `nodejs`, `google-cloud-cli` and `@anthropic-ai/claude-code`
   all float. That is
@@ -156,25 +160,36 @@ error, so check here first when something inexplicably will not download.
 ## Google Cloud CLI
 
 `gcloud` (and `gsutil`, which ships with it) are in the image — about 480 MiB
-installed, easily the largest thing in it. They are **inert as shipped**: no Google
-host is on the egress allowlist and no credential is provisioned, so anything
-that talks to Google hangs until it times out rather than failing cleanly. The
-tooling is here so the decisions about *reaching* Google can be made separately
-from the decision to install a package.
+installed, easily the largest thing in it. Five Google API hosts are on the
+egress allowlist, so the CLI can reach them; **no credential is provisioned**,
+so it will authenticate as nobody until you supply one.
 
-Making it actually work takes two, and they are worth taking one at a time:
+**The egress grant is much wider than its five names.** `*.googleapis.com`
+cannot be expressed — the allowlist resolves names to addresses at startup and
+has no wildcard — so hosts are listed individually, but Google fronts most of
+its API surface from one shared anycast pool. Measured from inside the sandbox,
+a single address answers for `run` and `artifactregistry` *and* for
+`compute.googleapis.com` and `bigquery.googleapis.com`. Listing five names
+admits a large part of every Google API at the network layer. TLS SNI keeps that
+awkward to exploit; it does not make it false.
 
-1. **Egress.** `*.googleapis.com` cannot be expressed here — the allowlist
-   resolves names to addresses at startup and has no wildcard, so each host is
-   listed individually. Be aware that `storage.googleapis.com` in particular is
-   a general-purpose read *and* write endpoint for any bucket on the internet,
-   which is a wide channel to open in a sandbox built to limit exfiltration.
-2. **Credentials.** A service-account key in `agent-sandbox-home` is the easy
-   answer and the worst one: it is long-lived, and it sits in the same container
-   as whatever untrusted repo you cloned. Prefer a short-lived token minted
-   outside and passed in as `CLOUDSDK_AUTH_ACCESS_TOKEN` — it expires on its own
-   and leaves nothing at rest. Note that variable is read by the `gcloud` CLI
-   only; Python client libraries do not look at it.
+`storage.googleapis.com` deserves its own thought. It is a general-purpose read
+*and* write endpoint for any bucket on the internet, not only those you hold
+credentials for — the widest single line in the allowlist, in a sandbox whose
+stated job is limiting exfiltration. It is the first entry to cut if the data
+can be reached another way.
+
+`sts` and `iamcredentials` are deliberately absent: they are only needed to
+exchange or impersonate *inside* the container, which the credential approach
+below avoids. `accounts.google.com` is absent too — it is only needed for an
+interactive `gcloud auth login`.
+
+**Credentials** are the remaining half. A service-account key in
+`agent-sandbox-home` is the easy answer and the worst one: it is long-lived, and
+it sits in the same container as whatever untrusted repo you cloned. Prefer a
+short-lived token minted outside and passed in as `CLOUDSDK_AUTH_ACCESS_TOKEN` —
+it expires on its own and leaves nothing at rest. Note that variable is read by
+the `gcloud` CLI only; Python client libraries do not look at it.
 
 The stronger version of both is to hold the credential in a proxy *outside* the
 container and let nothing in here have one at all — the same `internal: true`

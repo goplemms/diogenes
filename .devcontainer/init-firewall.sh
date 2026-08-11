@@ -81,6 +81,43 @@ ALLOWED_DOMAINS=(
   # getting clean HTTP errors, the egress rules are working and the problem is
   # your headers.
   www.sec.gov
+  # Google Cloud APIs, so the gcloud CLI in the image can do something. Egress
+  # only — no credential is provisioned by any of this.
+  #
+  # Read this as five names and you will badly misjudge it. Measured, not
+  # assumed: 74.125.126.95 answers for run and artifactregistry AND for
+  # compute.googleapis.com and bigquery.googleapis.com. 172.253.155.95 answers
+  # for oauth2, run and artifactregistry at once. Google fronts most of its API
+  # surface from one shared anycast pool, so admitting these addresses admits a
+  # large part of every other Google API at the network layer. SNI keeps that
+  # awkward to use; it does not make it untrue. This is the README's
+  # "allowlisting is by IP, not by name" caveat at its most concrete.
+  #
+  # storage.googleapis.com is the widest single grant here and does not share
+  # that pool — it is its own frontend range. Note what it is: a general-purpose
+  # read *and* write endpoint for any bucket on the internet, not just the ones
+  # you have credentials for. In a sandbox whose stated job is limiting
+  # exfiltration, that is the line to think hardest about, and the first to cut
+  # if the lake can be read some other way.
+  #
+  # sts and iamcredentials are deliberately absent. They are only needed to
+  # exchange or impersonate *inside* the container; mint a short-lived token
+  # outside and pass it in as CLOUDSDK_AUTH_ACCESS_TOKEN and neither is reached.
+  # sts also resolves onto the same addresses as www.googleapis.com, which fronts
+  # Drive and Gmail, so adding it costs more than its name suggests.
+  #
+  # accounts.google.com is absent for the same reason console.anthropic.com is
+  # present: it is only needed for an interactive browser login. Add it if you
+  # intend to run `gcloud auth login` rather than inject a token.
+  #
+  # These rotate like any anycast frontend, and the ipset is built once at start.
+  # Same failure shape as sec.gov above: a long-running command that reconnects
+  # is the one that breaks.
+  oauth2.googleapis.com
+  run.googleapis.com
+  storage.googleapis.com
+  logging.googleapis.com
+  artifactregistry.googleapis.com
 )
 
 echo "init-firewall: resolving allowlist (before the deny rule goes up)"
