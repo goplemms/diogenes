@@ -109,7 +109,13 @@ Read this part. The guarantees have real edges.
   including your Claude Code token and GitHub token. Anthropic's own guidance is
   explicit that dev containers do not prevent exfiltration by a malicious repo.
 - **DNS is an open covert channel.** Name resolution has to survive the deny
-  rules or nothing works, so arbitrary lookups leave the container. Data encoded
+  rules or nothing works, so arbitrary lookups leave the container. The rule is
+  now port 53 to anywhere, rather than to the servers named in `resolv.conf`:
+  on a user-defined Docker network — which this container joins to reach the
+  metadata broker — `resolv.conf` lists only Docker's embedded resolver, and
+  that resolver's forwarding to the real upstream servers matched no rule, so
+  every lookup failed the moment the deny policy went up. The channel was
+  already open; the rule now says so on both network types instead of one. Data encoded
   into subdomain labels and read off an attacker-controlled authoritative
   nameserver bypasses the allowlist entirely. Verified reachable here — an
   arbitrary `TXT` query returns real answers. Closing this means running your

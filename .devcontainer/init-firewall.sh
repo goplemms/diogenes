@@ -204,6 +204,30 @@ for ns in $(grep -E '^nameserver' /etc/resolv.conf | awk '{print $2}'); do
   iptables -A OUTPUT -p tcp --dport 53 -d "$ns" -j ACCEPT
 done
 
+# And DNS to anywhere, because the loop above is not sufficient on a
+# user-defined Docker network — which is what this container joins in order to
+# reach the metadata broker.
+#
+# On the default bridge, resolv.conf lists real upstream resolvers, so the loop
+# authorises them and everything works. On a user-defined network Docker
+# replaces that with its own embedded resolver at 127.0.0.11, so the loop only
+# ever adds a loopback rule. The embedded resolver then forwards queries to the
+# real upstream servers from inside this namespace, that forwarding matches no
+# ACCEPT rule, and every name lookup fails the moment the deny policy goes up.
+#
+# The failure is maximally confusing: the allowlist builds correctly, because it
+# is built before the deny rules, and then the verification curl cannot resolve
+# anything and reports the allowlisted host as unreachable. Which is exactly the
+# fail-closed lockdown, triggered by DNS rather than by the thing being tested.
+#
+# This widens nothing that was not already open. The README is explicit that DNS
+# is an unclosed covert channel here — arbitrary lookups already left this
+# container, since resolution has to survive the deny rules for anything to
+# work. This makes the rule match that reality on both network types instead of
+# only one.
+iptables -A OUTPUT -p udp --dport 53 -j ACCEPT
+iptables -A OUTPUT -p tcp --dport 53 -j ACCEPT
+
 # Docker's embedded resolver and the VS Code server's own loopback traffic.
 iptables -A INPUT  -i lo -j ACCEPT
 iptables -A OUTPUT -o lo -j ACCEPT
@@ -277,6 +301,20 @@ fi
 echo "init-firewall: verifying"
 if curl -fsS --max-time 5 https://example.com >/dev/null 2>&1; then
   echo "init-firewall: FAILED — example.com is reachable but should be blocked" >&2
+  exit 1
+fi
+
+# Check resolution separately first. A DNS failure and a blocked route both
+# surface as "curl could not connect", and they have nothing to do with each
+# other: one means the port 53 rules are wrong, the other means the allowlist
+# is. Reporting them identically sends you looking at the allowlist for a
+# problem that is not there — which is precisely what happened when this
+# container moved onto a user-defined network.
+if ! getent hosts api.anthropic.com >/dev/null 2>&1; then
+  echo "init-firewall: FAILED — cannot resolve api.anthropic.com." >&2
+  echo "init-firewall:   DNS is broken, not egress. The allowlist is probably fine." >&2
+  echo "init-firewall:   Check the port 53 rules; on a user-defined Docker network" >&2
+  echo "init-firewall:   resolv.conf lists only Docker's embedded resolver." >&2
   exit 1
 fi
 
