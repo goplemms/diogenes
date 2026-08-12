@@ -162,7 +162,8 @@ error, so check here first when something inexplicably will not download.
 `gcloud` (and `gsutil`, which ships with it) are in the image — about 480 MiB
 installed, easily the largest thing in it. Five Google API hosts are on the
 egress allowlist so the CLI can reach them, and credentials come from a broker
-running on the host rather than from anything stored in here — see below.
+running in a container of its own rather than from anything stored in here —
+see below.
 
 **The egress grant is much wider than its five names.** `*.googleapis.com`
 cannot be expressed — the allowlist resolves names to addresses at startup and
@@ -187,30 +188,68 @@ interactive `gcloud auth login`.
 **Credentials** are the other half, and they are handled by not putting one in
 here at all.
 
-`gcp-metadata-broker.py`, at the repo root, runs **on the host** and speaks the
-same protocol as the metadata server a GCE VM exposes on 169.254.169.254. Every
-Google client — `gcloud`, Python, Go, Java — knows how to get credentials that
-way, and all of them honour `GCE_METADATA_HOST` to be pointed elsewhere.
-`devcontainer.json` points them here. The container then authenticates like a
-VM, while the key or login stays outside it.
+`gcp-metadata-broker.py` speaks the same protocol as the metadata server a GCE
+VM exposes on 169.254.169.254. Every Google client — `gcloud`, Python, Go, Java
+— knows how to get credentials that way, and all of them honour
+`GCE_METADATA_HOST` to be pointed elsewhere. `devcontainer.json` points them at
+the broker. The sandbox then authenticates like a VM without holding a
+credential at all.
 
-`create-reader-service-account.sh`, also at the root, makes the identity the
-broker impersonates. It creates **no key** — access is by impersonation, so the
-account has nothing to steal — and grants at the narrowest scope each role
-supports: per bucket, per Artifact Registry repository, project-level only for
-Cloud Run and Logging.
+It runs in **its own container**, started by `run-gcp-broker.sh`. That is the
+arrangement the rest of this file argues for, applied to credentials:
+
+| | holds |
+|---|---|
+| broker container | the Google credential, and gcloud. No repos. |
+| sandbox | the repos. No credential — only short-lived tokens. |
+| host | neither. |
+
+Both containers share a user-defined Docker network so the sandbox can reach the
+broker by name. It has to be user-defined: Docker runs its embedded DNS resolver
+only on those, so `gcp-broker` would not resolve on the default bridge. No port
+is published, so the broker is reachable from that network and nowhere else.
 
 ```bash
-# on the host, once per project
-PROJECT=my-project \
-BUCKETS="my-source my-lake" \
-AR_REPOS="my-images" AR_LOCATION=us-central1 \
-./create-reader-service-account.sh          # DRY_RUN=1 to see the commands first
+./run-gcp-broker.sh up        # start it
+./run-gcp-broker.sh login     # authenticate it, once — see below
+./run-gcp-broker.sh status    # is it answering?
+```
 
-# then, whenever you want the sandbox to have credentials
+Then rebuild the sandbox and `gcloud` works inside it with no login step.
+
+`login` runs `gcloud auth login --no-launch-browser` in the broker container.
+There is no browser in there, so it prints a URL: open it wherever you do have
+one, approve, and the browser will then fail to load a `localhost` address —
+**that failure is expected**. Copy the whole failed URL out of the address bar
+and paste it back at the prompt. It carries the `code` and `state` the flow
+needs. Pasting only the code fails, and so does losing the quotes around a URL
+containing `&`.
+
+The credential lives in the `gcp-broker-config` volume, so it survives restarts;
+`docker volume rm gcp-broker-config` is how you revoke it locally.
+
+Run with `BROKER_SA` unset, the broker hands out whatever account you logged it
+in as — which is usually far more access than the sandbox needs. Set it to a
+scoped identity instead:
+
+```bash
 BROKER_SA=sandbox-reader@my-project.iam.gserviceaccount.com \
 BROKER_PROJECT=my-project \
-./gcp-metadata-broker.py
+./run-gcp-broker.sh up
+```
+
+`create-reader-service-account.sh` makes that identity. It creates **no key** —
+access is by impersonation, so the account has nothing to steal — and grants at
+the narrowest scope each role supports: per bucket, per Artifact Registry
+repository, project-level only for Cloud Run and Logging.
+
+```bash
+# needs a gcloud; run it inside the broker container if the host has none:
+#   docker cp create-reader-service-account.sh gcp-broker:/tmp/
+#   docker exec -it gcp-broker env PROJECT=... bash /tmp/create-reader-service-account.sh
+PROJECT=my-project \
+BUCKETS="my-source my-lake" \
+./create-reader-service-account.sh          # DRY_RUN=1 to see the commands first
 ```
 
 Then, inside:

@@ -5,8 +5,13 @@ hold a credential.
 Every Google client library — gcloud, Python, Go, Java — knows how to get
 credentials from the metadata server a GCE VM exposes on 169.254.169.254, and
 all of them honour GCE_METADATA_HOST to be pointed somewhere else. So: run this
-on the host, point the sandbox at it, and the container authenticates like a VM
-without ever holding a key.
+somewhere the sandbox can reach but cannot read, point the sandbox at it, and
+the container authenticates like a VM without ever holding a key.
+
+Normally that somewhere is a container of its own — see run-gcp-broker.sh, which
+is how this is meant to be started. It could run on a host instead, but this
+project's premise is that tooling lives in containers and the host stays clean,
+and a broker on the host needs gcloud installed there.
 
 What that buys, over putting a service-account key in the container:
 
@@ -29,12 +34,14 @@ Usage:
 
     BROKER_SA=reader@my-project.iam.gserviceaccount.com \\
     BROKER_PROJECT=my-project \\
-    ./gcp-metadata-broker.py
+    ./run-gcp-broker.sh up
+    ./run-gcp-broker.sh login          # once, to authenticate it
 
-Requires a gcloud on this machine that is already logged in. With BROKER_SA set
-it impersonates that account, which needs roles/iam.serviceAccountTokenCreator
-and mints no key; without it, it hands out your own user token, which is almost
-always more access than the container should have.
+Requires a gcloud wherever this runs, already logged in — which the broker image
+provides and `login` sets up. With BROKER_SA set it impersonates that account,
+which needs roles/iam.serviceAccountTokenCreator and mints no key; without it,
+it hands out the broker's own user token, which is almost always more access
+than the sandbox should have.
 """
 
 import json
@@ -201,13 +208,19 @@ def main():
         log("WARNING BROKER_SA is unset — handing out YOUR user credentials.")
         log("WARNING That is almost certainly more access than the container needs.")
 
-    # Worth saying out loud every time. Reaching this port is equivalent to
-    # holding the credential, and 0.0.0.0 means anything that can route to this
-    # machine can reach it. On a laptop on a shared network, bind it to the
-    # container gateway instead (BROKER_BIND) or firewall the port.
-    if BIND == "0.0.0.0":
-        log(f"WARNING listening on all interfaces:{PORT} — anyone who can reach")
-        log("WARNING this host can mint tokens. Set BROKER_BIND to narrow it.")
+    # Reaching this port is equivalent to holding the credential, so where it
+    # listens matters. Run under run-gcp-broker.sh this is a container with no
+    # published port, so 0.0.0.0 means the Docker network and nothing else, and
+    # a warning here would be noise — the kind that teaches people to skim past
+    # warnings that do matter.
+    #
+    # Run directly on a host it is a different story, and there the warning is
+    # the point. IN_CONTAINER is set by run-gcp-broker.sh; absent it, assume the
+    # exposed case and say so.
+    if BIND == "0.0.0.0" and not os.environ.get("BROKER_IN_CONTAINER"):
+        log(f"WARNING listening on all interfaces:{PORT} — anything that can")
+        log("WARNING route here can mint tokens. Set BROKER_BIND to narrow it,")
+        log("WARNING or run it via run-gcp-broker.sh, which does not publish a port.")
 
     log(f"serving metadata on {BIND}:{PORT} for {SA or 'your own account'}")
     ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()

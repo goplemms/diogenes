@@ -38,11 +38,15 @@
     "--cap-add=NET_ADMIN",
     "--cap-add=NET_RAW",
     "--security-opt=no-new-privileges",
-    // Lets the container resolve the host, so the metadata broker on the other
-    // side (gcp-metadata-broker.py) is reachable. Docker fills in the gateway
-    // address; this is a DNS convenience, not a mount, and grants no access on
-    // its own — init-firewall.sh still has to allow the port.
-    "--add-host=host.docker.internal:host-gateway",
+    // Same network as the metadata broker container, so this one can reach it
+    // as `gcp-broker`. It has to be a user-defined network rather than the
+    // default bridge: Docker only runs its embedded DNS resolver on
+    // user-defined networks, so the name would not resolve otherwise.
+    //
+    // Being on a network with the broker is not access to it — the broker holds
+    // the credential and hands out short-lived tokens, and nothing here can read
+    // its volume.
+    "--network=diogenes-gcp",
     // Blast-radius caps: a runaway build or fork bomb cannot take the host down.
     "--pids-limit=4096",
     "--memory=8g",
@@ -60,9 +64,21 @@
   // requests. Setting only one leaves detection pointed at the real link-local
   // address, which times out and reports "not on GCE".
   "containerEnv": {
-    "GCE_METADATA_HOST": "host.docker.internal:8080",
-    "GCE_METADATA_IP": "host.docker.internal:8080"
+    "GCE_METADATA_HOST": "gcp-broker:8080",
+    "GCE_METADATA_IP": "gcp-broker:8080"
   },
+
+  // Creates the network if it does not exist, because `--network` above is a
+  // hard dependency: without this, a machine that has never run the broker
+  // cannot start the sandbox at all, which is a poor trade for a feature not
+  // everyone uses. Idempotent, and `create` on an existing network is an error
+  // rather than a no-op, hence the inspect.
+  //
+  // Worth knowing what this is: initializeCommand runs on the *host*, every
+  // time the container starts. That is exactly the capability this project
+  // warns about for untrusted repos — fine in the harness's own config, which
+  // you wrote, and never something to accept from a cloned repo.
+  "initializeCommand": "docker network inspect diogenes-gcp >/dev/null 2>&1 || docker network create diogenes-gcp >/dev/null",
 
   // postStart, not postCreate — iptables state does not survive a restart, so
   // the rules must be reapplied every time the container comes up.
