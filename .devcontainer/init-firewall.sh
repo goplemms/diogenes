@@ -106,9 +106,24 @@ ALLOWED_DOMAINS=(
   # sts also resolves onto the same addresses as www.googleapis.com, which fronts
   # Drive and Gmail, so adding it costs more than its name suggests.
   #
-  # accounts.google.com is absent for the same reason console.anthropic.com is
-  # present: it is only needed for an interactive browser login. Add it if you
-  # intend to run `gcloud auth login` rather than inject a token.
+  # accounts.google.com is here for the same reason console.anthropic.com is:
+  # an interactive OAuth login has to reach it. The broker below makes that
+  # unnecessary for gcloud itself, but `gcloud auth login` and any application
+  # OAuth flow run from in here still need it, so it is not optional once you
+  # are doing either.
+  #
+  # It is a cheap line, unusually for this list. It resolves to its own address
+  # (142.251.183.84 when measured) rather than joining the shared *.googleapis
+  # anycast pool, so it does not drag in the API surface that run and
+  # artifactregistry do.
+  #
+  # www.googleapis.com is still absent, deliberately. Some gcloud versions call
+  # its userinfo endpoint to resolve an account email, so a login may want it —
+  # but it shares addresses with sts, which is the overlap the note above gives
+  # as the reason for leaving sts out. Adding it would quietly undo that, so it
+  # waits for evidence something actually needs it rather than being added on
+  # suspicion.
+  accounts.google.com
   #
   # These rotate like any anycast frontend, and the ipset is built once at start.
   # Same failure shape as sec.gov above: a long-running command that reconnects
