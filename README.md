@@ -241,6 +241,55 @@ request with the caller's address. Note that a *cached* token is served without
 a `minted` line — the request line is what tells you the sandbox is talking to
 the broker at all, which is why it logs every request rather than only mints.
 
+### Using it from another container
+
+Nothing about the broker is specific to this sandbox. Any container gets
+credentials by joining the network and being pointed at it — three lines in
+another project's `devcontainer.json`, and no credential or login on that side:
+
+```jsonc
+"runArgs": ["--network=diogenes-gcp"],
+"containerEnv": {
+  "GCE_METADATA_HOST": "gcp-broker:8080",
+  "GCE_METADATA_IP": "gcp-broker:8080"
+},
+"initializeCommand": "docker network inspect diogenes-gcp >/dev/null 2>&1 || docker network create diogenes-gcp >/dev/null"
+```
+
+Or for a plain container:
+
+```bash
+docker run --network diogenes-gcp \
+  -e GCE_METADATA_HOST=gcp-broker:8080 \
+  -e GCE_METADATA_IP=gcp-broker:8080 \
+  my-image
+```
+
+**Understand what joining the network means.** The broker has no per-caller
+authentication — it answers anything that can reach it, and `Metadata-Flavor`
+is a header any client sends, not a secret. So *network membership is the
+authorization boundary*, and attaching a container to `diogenes-gcp` grants it
+the broker's full identity. That is the reason to point `BROKER_SA` at a
+read-only account rather than run it as yourself: the blast radius of the
+network is the blast radius of that identity.
+
+Which also means: do not attach a container running code you do not trust, on
+the assumption that the sandbox's own firewall protects anything. It does not
+apply to other containers.
+
+If different projects should have *different* access, run a broker per project
+rather than sharing one. Every name is overridable:
+
+```bash
+NETWORK=gcp-projectb NAME=gcp-broker-b VOLUME=gcp-broker-b-config \
+BROKER_SA=reader@project-b.iam.gserviceaccount.com BROKER_PROJECT=project-b \
+./run-gcp-broker.sh up
+```
+
+That project's container then joins `gcp-projectb` and points at
+`gcp-broker-b:8080`. Separate networks, separate identities, no shared blast
+radius.
+
 `login` runs `gcloud auth login --no-launch-browser` in the broker container.
 There is no browser in there, so it prints a URL: open it wherever you do have
 one, approve, and the browser will then fail to load a `localhost` address —
