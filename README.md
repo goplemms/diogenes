@@ -194,9 +194,21 @@ way, and all of them honour `GCE_METADATA_HOST` to be pointed elsewhere.
 `devcontainer.json` points them here. The container then authenticates like a
 VM, while the key or login stays outside it.
 
+`create-reader-service-account.sh`, also at the root, makes the identity the
+broker impersonates. It creates **no key** — access is by impersonation, so the
+account has nothing to steal — and grants at the narrowest scope each role
+supports: per bucket, per Artifact Registry repository, project-level only for
+Cloud Run and Logging.
+
 ```bash
-# on the host, from this repo
-BROKER_SA=reader@my-project.iam.gserviceaccount.com \
+# on the host, once per project
+PROJECT=my-project \
+BUCKETS="my-source my-lake" \
+AR_REPOS="my-images" AR_LOCATION=us-central1 \
+./create-reader-service-account.sh          # DRY_RUN=1 to see the commands first
+
+# then, whenever you want the sandbox to have credentials
+BROKER_SA=sandbox-reader@my-project.iam.gserviceaccount.com \
 BROKER_PROJECT=my-project \
 ./gcp-metadata-broker.py
 ```
