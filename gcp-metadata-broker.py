@@ -110,6 +110,15 @@ class Handler(BaseHTTPRequestHandler):
         pass  # too chatty; we log the things that matter ourselves
 
     def _send(self, code, body=b"", ctype="text/plain"):
+        # One line per request, always on. This is the only place you can watch
+        # the sandbox actually talking to the broker: mint() logs when a token is
+        # minted, but a cached token produces no line there, so without this a
+        # working setup looks identical to a silent one.
+        #
+        # It doubles as the audit trail. "Which address asked for a token, and
+        # when" is exactly the question worth being able to answer about a thing
+        # that hands out credentials.
+        log(f"{self.client_address[0]} {self.command} {self.path.split('?')[0]} -> {code}")
         if isinstance(body, str):
             body = body.encode()
         self.send_response(code)

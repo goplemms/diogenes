@@ -21,7 +21,8 @@
 #
 #   ./run-gcp-broker.sh up        # start it (creates network and volume)
 #   ./run-gcp-broker.sh login     # authenticate it, once
-#   ./run-gcp-broker.sh status    # is it answering?
+#   ./run-gcp-broker.sh status    # is it answering, and as whom?
+#   ./run-gcp-broker.sh check     # can a peer container reach it? (end to end)
 #   ./run-gcp-broker.sh logs
 #   ./run-gcp-broker.sh down
 
@@ -132,6 +133,50 @@ except Exception as e:
 "
   ;;
 
+check)
+  # `status` asks the broker about itself over its own loopback, which proves
+  # the process works and nothing about whether anyone can reach it. This runs
+  # a throwaway container on the same network — the sandbox's exact position —
+  # so it exercises the parts that actually break: does the network exist, does
+  # Docker's DNS resolve the name, is the port open, does the handshake pass.
+  ensure_network
+  docker run --rm --network "$NETWORK" "$IMAGE" python3 -c "
+import json, socket, urllib.request, sys
+host, port = '$NAME', $PORT
+try:
+    ip = socket.gethostbyname(host)
+    print('  DNS      : %s -> %s' % (host, ip))
+except Exception as e:
+    print('  DNS      : FAILED (%s) — is the sandbox on network $NETWORK?' % e); sys.exit(1)
+
+def get(path, hdr=True):
+    r = urllib.request.Request('http://%s:%d%s' % (host, port, path),
+                               headers={'Metadata-Flavor': 'Google'} if hdr else {})
+    return urllib.request.urlopen(r, timeout=20)
+
+try:
+    get('/')
+    print('  reachable: yes, and it answered the ping')
+except Exception as e:
+    print('  reachable: FAILED (%s) — broker up? right port?' % e); sys.exit(1)
+
+# A request without the header must be refused. If this succeeds, something
+# other than the broker is answering on that port.
+try:
+    get('/', hdr=False); print('  header   : NOT enforced — is this really the broker?')
+except urllib.error.HTTPError as e:
+    print('  header   : enforced (%s without Metadata-Flavor)' % e.code)
+
+try:
+    d = json.load(get('/computeMetadata/v1/instance/service-accounts/default/token'))
+    print('  token    : ok, expires in %ss' % d['expires_in'])
+except Exception as e:
+    print('  token    : FAILED (%s) — has it been logged in? try \'login\'' % e); sys.exit(1)
+print()
+print('  messages are flowing; watch them live with: $0 logs')
+"
+  ;;
+
 logs) docker logs -f "$NAME" ;;
 
 down)
@@ -140,5 +185,5 @@ down)
   echo "To destroy it too: docker volume rm $VOLUME"
   ;;
 
-*) die "unknown command '${1}' — try up, login, status, logs, down" ;;
+*) die "unknown command '${1}' — try up, login, status, check, logs, down" ;;
 esac

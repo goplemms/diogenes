@@ -212,10 +212,34 @@ is published, so the broker is reachable from that network and nowhere else.
 ```bash
 ./run-gcp-broker.sh up        # start it
 ./run-gcp-broker.sh login     # authenticate it, once — see below
-./run-gcp-broker.sh status    # is it answering?
+./run-gcp-broker.sh check     # can a peer container reach it?
 ```
 
 Then rebuild the sandbox and `gcloud` works inside it with no login step.
+
+### Verifying it works
+
+The two commands answer different questions, and the difference matters when
+something is broken:
+
+- `status` asks the broker about itself, over its own loopback. It proves the
+  process runs and knows who it is. It proves nothing about reachability.
+- `check` runs a throwaway container on the same network — the sandbox's exact
+  position — and walks the chain: DNS resolves the name, the port answers, the
+  `Metadata-Flavor` header is enforced, a token comes back. When wiring is
+  wrong, this is the one that says so, and which link failed.
+
+From inside the sandbox, the end-to-end check is just:
+
+```bash
+gcloud auth list                 # the broker's identity, no login here
+gcloud auth print-access-token   # a token, fetched over the network
+```
+
+And to watch the traffic itself, `./run-gcp-broker.sh logs` prints a line per
+request with the caller's address. Note that a *cached* token is served without
+a `minted` line — the request line is what tells you the sandbox is talking to
+the broker at all, which is why it logs every request rather than only mints.
 
 `login` runs `gcloud auth login --no-launch-browser` in the broker container.
 There is no browser in there, so it prints a URL: open it wherever you do have
