@@ -206,8 +206,16 @@ arrangement the rest of this file argues for, applied to credentials:
 
 Both containers share a user-defined Docker network so the sandbox can reach the
 broker by name. It has to be user-defined: Docker runs its embedded DNS resolver
-only on those, so `gcp-broker` would not resolve on the default bridge. No port
-is published, so the broker is reachable from that network and nowhere else.
+only on those, so the names would not resolve on the default bridge. No port is
+published, so the broker is reachable from that network and nowhere else.
+
+The broker answers as **`metadata.google.internal` on port 80** — a network
+alias, and exactly what a real GCE metadata server is — so clients with that
+name baked in find it rather than failing. But `GCE_METADATA_IP` in
+`devcontainer.json` is still what makes any client *try*: detection works by
+pinging that address, and its default is the real link-local `169.254.169.254`,
+which nothing here answers. Leave it unset and you get "no credentialed
+accounts" even with a broker running and perfectly reachable.
 
 ```bash
 ./run-gcp-broker.sh up        # start it
@@ -250,8 +258,8 @@ another project's `devcontainer.json`, and no credential or login on that side:
 ```jsonc
 "runArgs": ["--network=diogenes-gcp"],
 "containerEnv": {
-  "GCE_METADATA_HOST": "gcp-broker:8080",
-  "GCE_METADATA_IP": "gcp-broker:8080"
+  "GCE_METADATA_HOST": "metadata.google.internal",
+  "GCE_METADATA_IP": "metadata.google.internal"
 },
 "initializeCommand": "docker network inspect diogenes-gcp >/dev/null 2>&1 || docker network create diogenes-gcp >/dev/null"
 ```
@@ -260,8 +268,8 @@ Or for a plain container:
 
 ```bash
 docker run --network diogenes-gcp \
-  -e GCE_METADATA_HOST=gcp-broker:8080 \
-  -e GCE_METADATA_IP=gcp-broker:8080 \
+  -e GCE_METADATA_HOST=metadata.google.internal \
+  -e GCE_METADATA_IP=metadata.google.internal \
   my-image
 ```
 
@@ -287,8 +295,9 @@ BROKER_SA=reader@project-b.iam.gserviceaccount.com BROKER_PROJECT=project-b \
 ```
 
 That project's container then joins `gcp-projectb` and points at
-`gcp-broker-b:8080`. Separate networks, separate identities, no shared blast
-radius.
+`metadata.google.internal` as usual — each network has its own broker answering
+to that alias, so the client config is identical and only the network differs.
+Separate networks, separate identities, no shared blast radius.
 
 `login` runs `gcloud auth login --no-launch-browser` in the broker container.
 There is no browser in there, so it prints a URL: open it wherever you do have

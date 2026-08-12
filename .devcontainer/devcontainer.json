@@ -63,9 +63,19 @@
   // whether they are on GCE at all, then read GCE_METADATA_HOST for the actual
   // requests. Setting only one leaves detection pointed at the real link-local
   // address, which times out and reports "not on GCE".
+  // Both are required, and IP is the one that actually decides. Clients ask
+  // "am I on GCE?" by pinging GCE_METADATA_IP, which defaults to the real
+  // link-local 169.254.169.254 — unreachable here, so detection fails and you
+  // get "no credentialed accounts" even with a broker running and reachable.
+  // Verified: with HOST set and IP left alone, google.auth.default() still
+  // raises DefaultCredentialsError.
+  //
+  // HOST happens to equal the client default, which is deliberate — the broker
+  // answers as metadata.google.internal on port 80 so clients that bake the
+  // name in find it — but setting it here costs nothing and documents intent.
   "containerEnv": {
-    "GCE_METADATA_HOST": "gcp-broker:8080",
-    "GCE_METADATA_IP": "gcp-broker:8080"
+    "GCE_METADATA_HOST": "metadata.google.internal",
+    "GCE_METADATA_IP": "metadata.google.internal"
   },
 
   // Creates the network if it does not exist, because `--network` above is a

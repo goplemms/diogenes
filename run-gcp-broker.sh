@@ -31,7 +31,26 @@ set -euo pipefail
 NETWORK="${NETWORK:-diogenes-gcp}"
 NAME="${NAME:-gcp-broker}"
 VOLUME="${VOLUME:-gcp-broker-config}"
-PORT="${BROKER_PORT:-8080}"
+# Port 80, not 8080, and aliased as metadata.google.internal below — because
+# that pair is what a real GCE metadata server is, and every Google client
+# defaults to exactly it. google-auth's built-in default is literally
+# 'metadata.google.internal' with no port.
+#
+# The earlier gcp-broker:8080 arrangement only worked for clients that read
+# GCE_METADATA_HOST. Anything with the name baked in — parts of gcloud, other
+# language SDKs — looked for the real address, found nothing, and reported no
+# credentials at all.
+#
+# This does NOT make the env vars optional, which is worth being exact about.
+# Clients decide whether they are on GCE by pinging GCE_METADATA_IP, and its
+# default is the real link-local 169.254.169.254, which nothing here answers.
+# Leave that unset and detection fails before the name is ever used. Matching
+# the real name and port widens which clients work; GCE_METADATA_IP is still
+# what makes any of them try.
+#
+# Binding 80 needs root, which is what this container runs as. That is fine
+# here: it holds one script and no repos.
+PORT="${BROKER_PORT:-80}"
 
 # Google's own image, so gcloud is not something this repo has to build and keep
 # current. :slim carries gcloud and a Python, which is all the broker needs.
@@ -75,9 +94,13 @@ up)
   # No port is published. The sandbox reaches this over the Docker network by
   # name; publishing would put a token endpoint on the host's interfaces, which
   # is the exposure the standalone broker had to warn about.
+  # The alias is what makes this work for clients that never look at
+  # GCE_METADATA_HOST: on this network, metadata.google.internal resolves here,
+  # so a hardcoded lookup finds the broker instead of failing.
   docker run -d \
     --name "$NAME" \
     --network "$NETWORK" \
+    --network-alias metadata.google.internal \
     --restart unless-stopped \
     -v "$VOLUME:/root/.config/gcloud" \
     -v "$SCRIPT:/broker.py:ro" \
@@ -142,12 +165,16 @@ check)
   ensure_network
   docker run --rm --network "$NETWORK" "$IMAGE" python3 -c "
 import json, socket, urllib.request, sys
-host, port = '$NAME', $PORT
-try:
-    ip = socket.gethostbyname(host)
-    print('  DNS      : %s -> %s' % (host, ip))
-except Exception as e:
-    print('  DNS      : FAILED (%s) — is the sandbox on network $NETWORK?' % e); sys.exit(1)
+# Probe the alias, not the container name: metadata.google.internal is the name
+# real clients use, so this tests the path that actually matters.
+host, port = 'metadata.google.internal', $PORT
+for name in ('$NAME', host):
+    try:
+        print('  DNS      : %s -> %s' % (name, socket.gethostbyname(name)))
+    except Exception as e:
+        print('  DNS      : FAILED for %s (%s)' % (name, e))
+        print('             is this container on network $NETWORK? is the broker up?')
+        sys.exit(1)
 
 def get(path, hdr=True):
     r = urllib.request.Request('http://%s:%d%s' % (host, port, path),
